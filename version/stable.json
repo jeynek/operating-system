@@ -6,7 +6,7 @@
     "raspberrypi3": "2026.12.2"
   },
   "hassos": {
-    "rpi3": "18.5"
+    "rpi3": "16.1"
   },
   "hassos-upgrade": {},
   "ota": "https://github.com/jeynek/operating-system/releases/download/{version}/{os_name}_{board}-{version}.raucb",
