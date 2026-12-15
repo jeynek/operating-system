@@ -359,6 +359,8 @@ jobs:
         with:
           path: /mnt/cache/cc
           key: haos-cc-${{ matrix.board.id }}
+          restore-keys: |
+            haos-cc-${{ matrix.board.id }}-
 
       - name: Generate build config
         uses: "./.github/actions/haos-builder-command"
@@ -429,7 +431,7 @@ jobs:
           echo "Cache size after pruning: $(du -sh /mnt/cache/cc)"
 
       - name: "Save cache: object files"
-        if: github.ref == 'refs/heads/dev'
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/armv7') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /mnt/cache/cc
