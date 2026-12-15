@@ -54,6 +54,12 @@
     "label": "board/odroid"
   },
   {
+    "id": "rpi3",
+    "defconfig": "rpi3",
+    "architecture": "armv7",
+    "label": "board/raspberrypi"
+  },
+  {
     "id": "rpi3-64",
     "defconfig": "rpi3_64",
     "architecture": "aarch64",

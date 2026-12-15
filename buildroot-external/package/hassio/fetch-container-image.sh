@@ -45,10 +45,24 @@ full_image_name="${image_name}:${image_tag}"
 # Map HAOS arch to OCI platform arch for skopeo
 case "${arch}" in
 	aarch64) oci_arch="arm64" ;;
+	armv7) oci_arch="arm"; oci_variant="v7" ;;
 	*) oci_arch="${arch}" ;;
 esac
 
-image_digest=$(retry 3 "skopeo inspect --override-arch '${oci_arch}' 'docker://${full_image_name}' | jq -r '.Digest'")
+oci_platform_args="--override-arch '${oci_arch}'"
+if [ -n "${oci_variant:-}" ]; then
+	oci_platform_args="${oci_platform_args} --override-variant '${oci_variant}'"
+fi
+
+# Authenticate to our own GHCR namespace if a token is provided by CI.
+if [ -n "${GHCR_TOKEN:-}" ] && [[ "${image_name}" == ghcr.io/jeynek/* ]]; then
+	authfile=$(mktemp)
+	printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' \
+		"$(printf '%s:%s' "${GHCR_USER:-x-access-token}" "${GHCR_TOKEN}" | base64 | tr -d '\n')" > "${authfile}"
+	export REGISTRY_AUTH_FILE="${authfile}"
+fi
+
+image_digest=$(retry 3 "skopeo inspect ${oci_platform_args} 'docker://${full_image_name}' | jq -r '.Digest'")
 
 # Cleanup image name file name use
 image_file_name="${full_image_name//[:\/]/_}@${image_digest//[:\/]/_}"
@@ -61,7 +75,7 @@ dst_image_file_path="${dst_dir}/${image_file_name}.tar"
 	if [ ! -f "${image_file_path}" ]
 	then
 		echo "Fetching image: ${full_image_name} (digest ${image_digest})"
-		retry 3 "skopeo copy --override-arch '${oci_arch}' 'docker://${image_name}@${image_digest}' 'oci-archive:${image_file_path}:${full_image_name}'"
+		retry 3 "skopeo copy ${oci_platform_args} 'docker://${image_name}@${image_digest}' 'oci-archive:${image_file_path}:${full_image_name}'"
 	else
 		echo "Skipping download of existing image: ${full_image_name} (digest ${image_digest})"
 	fi
