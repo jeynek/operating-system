@@ -1,0 +1,76 @@
+# Deterministically reconcile version/{stable,beta,dev}.json with already
+# published upstream stable releases whose GHCR images exist.
+
+name: Reconcile version JSON
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply planned version JSON updates and push them (dry-run when false)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: reconcile-versions
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    name: Reconcile version JSON with published images
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout armv7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: armv7
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Install packaging
+        run: python -m pip install --disable-pip-version-check packaging
+
+      - name: Reconcile version JSON
+        id: reconcile
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply == true) || (github.event_name == 'schedule' && vars.AUTO_RELEASE_ENABLED == 'true') }}
+        run: python3 .github/scripts/reconcile_versions.py
+
+      - name: Commit and push version updates
+        if: ${{ steps.reconcile.outputs.changed == 'true' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version/stable.json version/beta.json version/dev.json
+          git commit -m "[skip ci] Reconcile version JSON with published upstream images"
+
+          for attempt in 1 2 3; do
+            git fetch origin refs/heads/armv7:refs/remotes/origin/armv7
+            if ! git rebase origin/armv7; then
+              git rebase --abort || true
+              echo "::error::Rebase conflict while updating version JSON"
+              exit 1
+            fi
+            if git push origin HEAD:armv7; then
+              exit 0
+            fi
+            echo "Push attempt ${attempt} failed; retrying..."
+            sleep 5
+          done
+          echo "::error::Failed to push version JSON updates"
+          exit 1
