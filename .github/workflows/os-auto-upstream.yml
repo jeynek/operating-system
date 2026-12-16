@@ -1,0 +1,368 @@
+# Deterministically follow upstream home-assistant/operating-system stable
+# releases, build the armv7 (rpi3) OS image, publish a GitHub release with the
+# image/RAUC bundle assets, and only then update hassos.rpi3 in version JSON.
+
+name: OS auto-follow upstream
+
+on:
+  schedule:
+    - cron: "23 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Merge upstream, build, publish release and update version JSON (dry-run when false)"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: os-auto-upstream
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    name: Check and merge upstream stable release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      build: ${{ steps.merge.outputs.build }}
+      build_ref: ${{ steps.merge.outputs.build_ref }}
+      new_tag: ${{ steps.upstream.outputs.tag }}
+    steps:
+      - name: Determine apply mode
+        id: mode
+        env:
+          APPLY_EXPR: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply == true) || (github.event_name == 'schedule' && vars.AUTO_RELEASE_ENABLED == 'true') }}
+        run: |
+          if [ "${APPLY_EXPR}" = "true" ]; then
+            echo "apply=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "apply=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout armv7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: armv7
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Find latest upstream stable release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/home-assistant/operating-system/releases/latest \
+            --jq 'select(.prerelease == false and .draft == false) | .tag_name')
+          if [ -z "${tag}" ]; then
+            echo "::error::Could not determine latest stable upstream release tag"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Latest upstream stable release tag: ${tag}"
+
+      - name: Fetch upstream release tag
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/home-assistant/operating-system.git \
+            "+refs/tags/${TAG}:refs/tags/${TAG}"
+
+      - name: Merge upstream release if newer
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          APPLY: ${{ steps.mode.outputs.apply }}
+        run: |
+          set -euo pipefail
+          echo "build=false" >> "$GITHUB_OUTPUT"
+          echo "build_ref=" >> "$GITHUB_OUTPUT"
+
+          notify_issue() {
+            local title="$1" body="$2" existing num
+            existing=$(gh issue list --repo "${REPO}" --state open --limit 100 \
+              --json title,url \
+              | jq -r --arg t "${title}" '.[] | select(.title == $t) | .url' \
+              | head -n1)
+            if [ -n "${existing}" ]; then
+              num="${existing##*/}"
+              gh issue comment "${num}" --repo "${REPO}" --body "${body}"
+            else
+              gh issue create --repo "${REPO}" --title "${title}" --body "${body}"
+            fi
+          }
+
+          if git merge-base --is-ancestor "refs/tags/${TAG}" HEAD; then
+            echo "Upstream release ${TAG} is already contained in armv7; no-op."
+            exit 0
+          fi
+
+          . buildroot-external/meta
+          base_version="${VERSION_MAJOR}.${VERSION_MINOR}"
+          if ! python3 - "${TAG}" "${base_version}" <<'PY'
+          import re
+          import sys
+
+          def key(value: str) -> tuple[int, ...]:
+              return tuple(int(part) for part in re.findall(r"\d+", value.lstrip("v")))
+
+          tag, base = sys.argv[1], sys.argv[2]
+          sys.exit(0 if key(tag) > key(base) else 1)
+          PY
+          then
+            echo "Upstream release ${TAG} is not newer than armv7 base ${base_version}; no-op."
+            exit 0
+          fi
+
+          if [ "${APPLY}" != "true" ]; then
+            echo "DRY-RUN: upstream stable release ${TAG} is newer than ${base_version} and not yet merged."
+            echo "DRY-RUN: would merge tag ${TAG}, push a [skip ci] commit, build rpi3 OS, publish GitHub release with version_full and assets, and then update hassos.rpi3 in version/{stable,beta,dev}.json."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin refs/heads/armv7:refs/remotes/origin/armv7
+          git reset --hard origin/armv7
+
+          if ! git merge --no-ff --no-edit \
+            -m "Merge upstream release ${TAG} [skip ci]" "refs/tags/${TAG}"; then
+            conflicts=$(git diff --name-only --diff-filter=U | tr '\n' ' ' || true)
+            git merge --abort || true
+            title="OS auto-follow: merge conflict with upstream ${TAG}"
+            body=$(cat <<EOF
+          Automatic merge of upstream release \`${TAG}\` into \`armv7\` conflicted and was aborted.
+          Conflicting files: \`${conflicts:-unknown}\`
+          Workflow run: ${RUN_URL}
+          EOF
+          )
+            notify_issue "${title}" "${body}"
+            echo "::error::Merge conflict while merging upstream release ${TAG}"
+            exit 1
+          fi
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:armv7; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              title="OS auto-follow: failed to push upstream merge ${TAG}"
+              body="Failed to push the merge commit for upstream \`${TAG}\` to \`armv7\`. Workflow run: ${RUN_URL}"
+              notify_issue "${title}" "${body}"
+              echo "::error::Failed to push merge commit for ${TAG}"
+              exit 1
+            fi
+            git fetch origin refs/heads/armv7:refs/remotes/origin/armv7
+            if ! git rebase --rebase-merges origin/armv7; then
+              git rebase --abort || true
+              title="OS auto-follow: failed to rebase upstream merge ${TAG}"
+              body="Failed to rebase the merge commit for upstream \`${TAG}\` onto \`armv7\`. Workflow run: ${RUN_URL}"
+              notify_issue "${title}" "${body}"
+              exit 1
+            fi
+            sleep 5
+          done
+
+          build_ref=$(git rev-parse HEAD)
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "build_ref=${build_ref}" >> "$GITHUB_OUTPUT"
+          echo "Merged upstream release ${TAG} into armv7 as ${build_ref}"
+
+  build_os:
+    name: Build rpi3 OS
+    needs: follow
+    if: ${{ needs.follow.outputs.build == 'true' }}
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
+      pull-requests: read
+    uses: ./.github/workflows/build.yaml
+    with:
+      ref: ${{ needs.follow.outputs.build_ref }}
+      boards: rpi3
+      publish: false
+      run_tests: false
+      hassio_channel: stable
+    secrets:
+      RAUC_CERTIFICATE: ${{ secrets.RAUC_CERTIFICATE }}
+      RAUC_PRIVATE_KEY: ${{ secrets.RAUC_PRIVATE_KEY }}
+
+  publish_release:
+    name: Publish release and update version JSON
+    needs: [follow, build_os]
+    if: ${{ needs.follow.outputs.build == 'true' && needs.build_os.result == 'success' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+    steps:
+      - name: Checkout armv7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: armv7
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Download rpi3 image and RAUC bundle artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: haos_rpi3-${{ needs.build_os.outputs.version_full }}.*
+          path: dist
+          merge-multiple: true
+
+      - name: Create draft release, upload assets, verify and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build_os.outputs.version_full }}
+          BUILD_SHA: ${{ needs.follow.outputs.build_ref }}
+          UPSTREAM_TAG: ${{ needs.follow.outputs.new_tag }}
+        run: |
+          set -euo pipefail
+          echo "Downloaded artifacts:"
+          find dist -maxdepth 4 -type f -printf '%p %s bytes\n' || true
+
+          img=$(find dist -type f -name "haos_rpi3-${VERSION}.img.xz" | head -n1)
+          raucb=$(find dist -type f -name "haos_rpi3-${VERSION}.raucb" | head -n1)
+          if [ -z "${img}" ] || [ -z "${raucb}" ]; then
+            echo "::error::Expected rpi3 artifacts for ${VERSION} were not found"
+            exit 1
+          fi
+          if [ ! -s "${img}" ] || [ ! -s "${raucb}" ]; then
+            echo "::error::Downloaded rpi3 artifacts are empty"
+            exit 1
+          fi
+          ls -lh "${img}" "${raucb}"
+
+          if gh release view "${VERSION}" --repo "${REPO}" >/dev/null 2>&1; then
+            echo "::error::Release ${VERSION} already exists"
+            exit 1
+          fi
+
+          notes=$(cat <<EOF
+          Automated armv7 (rpi3) Home Assistant OS build.
+          - Upstream stable release: ${UPSTREAM_TAG}
+          - Build commit: ${BUILD_SHA}
+          - Version: ${VERSION}
+
+          OTA bundle: https://github.com/${REPO}/releases/download/${VERSION}/haos_rpi3-${VERSION}.raucb
+          EOF
+          )
+
+          gh release create "${VERSION}" --repo "${REPO}" --draft \
+            --target "${BUILD_SHA}" \
+            --title "HAOS rpi3 armv7 ${VERSION}" \
+            --notes "${notes}"
+
+          gh release upload "${VERSION}" "${img}" "${raucb}" --repo "${REPO}"
+
+          verified=false
+          for attempt in 1 2 3 4 5; do
+            assets=$(gh release view "${VERSION}" --repo "${REPO}" --json isDraft,assets)
+            if echo "${assets}" | jq -e \
+              --arg img "$(basename "${img}")" \
+              --arg raucb "$(basename "${raucb}")" '
+                .isDraft == true and
+                (.assets | length) == 2 and
+                ([.assets[].name] | sort) == ([$img, $raucb] | sort) and
+                ([.assets[].size > 0] | all)
+              '; then
+              verified=true
+              break
+            fi
+            sleep 3
+          done
+          if [ "${verified}" != "true" ]; then
+            echo "::error::Release assets did not verify before publishing"
+            exit 1
+          fi
+
+          gh release edit "${VERSION}" --repo "${REPO}" --draft=false
+          gh release view "${VERSION}" --repo "${REPO}" --json isDraft,tagName,assets \
+            --jq '{isDraft, tagName, assets: [.assets[].name]}'
+
+      - name: Update hassos.rpi3 in version JSON
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build_os.outputs.version_full }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin refs/heads/armv7:refs/remotes/origin/armv7
+          git reset --hard origin/armv7
+
+          output=$(python3 .github/scripts/update_os_version.py "${VERSION}")
+          echo "${output}"
+          if ! git diff --quiet -- version/stable.json version/beta.json version/dev.json; then
+            git add version/stable.json version/beta.json version/dev.json
+            git commit -m "[skip ci] Point hassos rpi3 at published ${VERSION} release"
+            for attempt in 1 2 3; do
+              git fetch origin refs/heads/armv7:refs/remotes/origin/armv7
+              if ! git rebase origin/armv7; then
+                git rebase --abort || true
+                echo "::error::Rebase conflict while updating hassos.rpi3"
+                exit 1
+              fi
+              if git push origin HEAD:armv7; then
+                echo "Pushed hassos.rpi3=${VERSION} to armv7"
+                exit 0
+              fi
+              echo "Push attempt ${attempt} failed; retrying..."
+              sleep 5
+            done
+            echo "::error::Failed to push hassos.rpi3 update"
+            exit 1
+          else
+            echo "hassos.rpi3 already set to ${VERSION}; nothing to commit"
+          fi
+
+  report_failure:
+    name: Report build or release failure
+    needs: [follow, build_os, publish_release]
+    if: ${{ failure() && needs.follow.result == 'success' && needs.follow.outputs.build == 'true' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TAG: ${{ needs.follow.outputs.new_tag }}
+          BUILD_REF: ${{ needs.follow.outputs.build_ref }}
+          BUILD_RESULT: ${{ needs.build_os.result }}
+          PUBLISH_RESULT: ${{ needs.publish_release.result }}
+        run: |
+          set -euo pipefail
+          title="OS auto-follow: build or release failed for upstream ${TAG}"
+          body=$(cat <<EOF
+          Automatic OS build/release pipeline failed after merging upstream release \`${TAG}\`.
+          - Build commit: \`${BUILD_REF}\`
+          - Build job result: \`${BUILD_RESULT}\`
+          - Publish job result: \`${PUBLISH_RESULT}\`
+          - Workflow run: ${RUN_URL}
+          EOF
+          )
+          existing=$(gh issue list --repo "${REPO}" --state open --limit 100 \
+            --json title,url \
+            | jq -r --arg t "${title}" '.[] | select(.title == $t) | .url' \
+            | head -n1)
+          if [ -n "${existing}" ]; then
+            num="${existing##*/}"
+            gh issue comment "${num}" --repo "${REPO}" --body "${body}"
+          else
+            gh issue create --repo "${REPO}" --title "${title}" --body "${body}"
+          fi

@@ -31,6 +31,11 @@ on:
           - stable
           - beta
           - dev
+      ref:
+        description: 'Optional git ref or commit to build (defaults to the workflow ref)'
+        required: false
+        type: string
+        default: ''
   # The github context of a called workflow belongs to the caller, which can be any public repository.
   # Steps using OIDC or other release privileges must be gated on publish_build, which checks the repository.
   workflow_call:
@@ -54,6 +59,49 @@ on:
         required: false
         type: string
         default: default
+      ref:
+        description: 'Optional git ref or commit to build (defaults to the caller ref)'
+        required: false
+        type: string
+        default: ''
+    secrets:
+      RAUC_CERTIFICATE:
+        description: 'RAUC signing certificate'
+        required: false
+      RAUC_PRIVATE_KEY:
+        description: 'RAUC signing private key'
+        required: false
+      R2_OS_ARTIFACTS_ID:
+        description: 'R2 artifact upload access key ID'
+        required: false
+      R2_OS_ARTIFACTS_KEY:
+        description: 'R2 artifact upload secret access key'
+        required: false
+      R2_OS_ARTIFACTS_BUCKET:
+        description: 'R2 artifact bucket name'
+        required: false
+      R2_OS_ARTIFACTS_ENDPOINT:
+        description: 'R2 artifact endpoint URL'
+        required: false
+      CF_ZONE:
+        description: 'Cloudflare zone for artifacts index cache purge'
+        required: false
+      CF_PURGE_TOKEN:
+        description: 'Cloudflare API token for artifacts index cache purge'
+        required: false
+      GIT_NAME:
+        description: 'Git author name for version bump commits'
+        required: false
+      GIT_EMAIL:
+        description: 'Git author email for version bump commits'
+        required: false
+      GIT_TOKEN:
+        description: 'Git token for version bump pushes'
+        required: false
+    outputs:
+      version_full:
+        description: 'Full OS version built by this workflow'
+        value: ${{ jobs.prepare.outputs.version_full }}
 
 env:
   PYTHON_VERSION: "3.13"
@@ -80,6 +128,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Check if build should be published
@@ -296,6 +345,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           submodules: true
           persist-credentials: false
 

@@ -1,4 +1,5 @@
 name: "Run command in HAOS build container"
+description: "Run a command inside the HAOS build container"
 inputs:
   image:
     description: "HAOS builder image to use"
