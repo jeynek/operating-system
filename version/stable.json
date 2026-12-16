@@ -10,18 +10,18 @@
   },
   "hassos-upgrade": {},
   "ota": "https://github.com/jeynek/operating-system/releases/download/{version}/{os_name}_{board}-{version}.raucb",
-  "cli": "2025.10.0",
-  "dns": "2025.08.0",
+  "cli": "2026.11.0",
+  "dns": "2026.10.0",
   "audio": "2025.08.0",
-  "multicast": "2025.08.0",
-  "observer": "2025.02.0",
+  "multicast": "2026.10.0",
+  "observer": "2026.08.0",
   "images": {
     "core": "ghcr.io/jeynek/ha-armv7",
     "supervisor": "ghcr.io/jeynek/{arch}-hassio-supervisor",
-    "cli": "ghcr.io/home-assistant/{arch}-hassio-cli",
+    "cli": "ghcr.io/jeynek/{arch}-hassio-cli",
     "audio": "ghcr.io/home-assistant/{arch}-hassio-audio",
-    "dns": "ghcr.io/home-assistant/{arch}-hassio-dns",
-    "observer": "ghcr.io/home-assistant/{arch}-hassio-observer",
-    "multicast": "ghcr.io/home-assistant/{arch}-hassio-multicast"
+    "dns": "ghcr.io/jeynek/{arch}-hassio-dns",
+    "observer": "ghcr.io/jeynek/{arch}-hassio-observer",
+    "multicast": "ghcr.io/jeynek/{arch}-hassio-multicast"
   }
 }
