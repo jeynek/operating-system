@@ -2,15 +2,15 @@
   "channel": "dev",
   "supervisor": "2026.12.4",
   "homeassistant": {
-    "default": "2026.12.2",
-    "raspberrypi3": "2026.12.2"
+    "default": "2026.12.3",
+    "raspberrypi3": "2026.12.3"
   },
   "hassos": {
     "rpi3": "18.5.dev1797369370"
   },
   "hassos-upgrade": {},
   "ota": "https://github.com/jeynek/operating-system/releases/download/{version}/{os_name}_{board}-{version}.raucb",
-  "cli": "2026.11.0",
+  "cli": "2026.12.0",
   "dns": "2026.10.0",
   "audio": "2026.10.0",
   "multicast": "2026.10.0",
